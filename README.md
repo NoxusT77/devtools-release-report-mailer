@@ -1,12 +1,12 @@
 # Email PDF release reports from a Python service
 
-この例では、ビルドイベントを読みやすい PDF にまとめ、リリース可否を見える形にして、developer-tools 向けユーザーへメール送信します。Infrai は one API と single `INFRAI_API_KEY`で配信を受け持ちます。アプリ側に残すのは、ビルド診断、リリース状態、レポートのレイアウトです。
+This example turns build events into a readable PDF, makes the release decision visible, and emails the report to a developer-tools user. Infrai handles delivery through one API and a single `INFRAI_API_KEY`; the application keeps the content-specific work here: build diagnostics, release status, and the report layout.
 
-実行経路は `POST /release-reports`です。リクエストではリリース操作名とチェック結果を渡します。いずれかのチェックが失敗したら、サービスはリリースを `blocked` にし、`var/reports/<release_id>.pdf` を書き出して、その URL を含むメールを送ります。レスポンスにはリリース判定、レポート URL、Infrai `message_id` が入ります。
+The working path is `POST /release-reports`. A request names a release operation and its checks. The service marks the release `blocked` when any check fails, writes `var/reports/<release_id>.pdf`, then sends an email containing the report URL. The response includes the release decision, report URL, and Infrai `message_id`.
 
 ## Run the workflow
 
-Python 3.11 以上が必要です。
+Python 3.11 or newer is required.
 
 ```bash
 python -m venv .venv
@@ -17,9 +17,9 @@ export PUBLIC_BASE_URL='https://reports.example.com'
 release-report-service
 ```
 
-`PUBLIC_BASE_URL` は、受信者のブラウザからこのサービスを参照できる値にしてください。実運用で気を付ける点はここです。localhost でもファイル生成はできますが、他人の受信箱に入るリンクとしては使えません。
+`PUBLIC_BASE_URL` must point at this service from the recipient's browser. That is the one practical gotcha: localhost can generate the file, but it is not a useful link in somebody else's inbox.
 
-サービス起動後、次のようにリリース記録を送ります。
+With the service running, send a release record:
 
 ```bash
 curl --request POST http://localhost:8000/release-reports \
@@ -39,7 +39,7 @@ curl --request POST http://localhost:8000/release-reports \
   }'
 ```
 
-期待される形は以下です。
+Expected shape:
 
 ```json
 {
@@ -50,7 +50,7 @@ curl --request POST http://localhost:8000/release-reports \
 }
 ```
 
-JSON を POST せずにそのまま確認したい場合は、`REPORT_RECIPIENT` を設定してから次を実行します。
+For a direct smoke run without posting JSON, set `REPORT_RECIPIENT` and run:
 
 ```bash
 python scripts/send_sample_report.py
@@ -58,13 +58,13 @@ python scripts/send_sample_report.py
 
 ## What the code decides
 
-`report_models.py` が入力境界です。未知のフィールドは拒否し、`started_at` にはタイムゾーンを必須にし、イベント状態は `passed` か `failed` に限定します。ビジネス上の遷移は `report_delivery.py` が持ちます。ビルドイベントが 1 件でも失敗ならリリースは止まり、すべて通れば ready です。
+`report_models.py` is the boundary: it rejects unknown fields, requires a timezone on `started_at`, and limits event states to `passed` or `failed`. `report_delivery.py` owns the business transition. One failed build event blocks the release; an all-passing set is ready.
 
-PDF レンダラは、content チームや media チームがざっと確認できる成果物を作ります。先頭にリリース識別子、その後にチェック一覧と開発者向け診断を表で並べます。メールクライアントは明示的に `POST /v1/email/send` を呼び、HTTP ステータスを見る前に `{ok, data, error, metadata}` の envelope をデコードし、HTTP 429 では backoff します。idempotency header は release と recipient から安定的に作るので、同じ配送を再試行しても重複メールになりません。
+The PDF renderer gives content and media teams a compact artifact they can scan: release identity first, then a table of checks and developer-facing diagnostics. The mail client makes the explicit `POST /v1/email/send` call, decodes the `{ok, data, error, metadata}` envelope before judging the HTTP status, and backs off on HTTP 429. A stable idempotency header is derived from release and recipient so retrying the same delivery does not create duplicate mail.
 
 ## Verify the business rule
 
-このテストは、editor の成功チェック 1 件と、video-export の失敗チェック 1 件をサービスに渡します。期待するのは `blocked` 判定、生成された PDF、そしてその判定を件名に含むメールです。
+The focused test feeds the service one passing editor check and one failed video-export check. It expects a `blocked` decision, a generated PDF, and an email whose subject carries that decision.
 
 ```bash
 pytest -q
@@ -72,18 +72,18 @@ pytest -q
 
 ## Moving from SES and wkhtmltopdf
 
-アプリの差し替え面は狭く保っています。HTML を wkhtmltopdf に渡していた shell call は ReportLab に置き換え、provider 固有だった SES の配送コードは `InfraiEmail.send_report` に置き換えます。リクエストモデルとリリース判定ポリシーは、どちらの実装にも依存しません。
+The application seam stays narrow: ReportLab replaces the shell call that rendered HTML with wkhtmltopdf, while `InfraiEmail.send_report` replaces provider-specific SES delivery code. Request models and release policy stay independent of both pieces.
 
-切り替えは次の順で進めるのが安全です。
+Cut over in this order:
 
-1. 永続ストレージを `REPORT_DIR` に mount した状態でサービスを deploy し、`/reports` を HTTPS で公開します。
-2. `PUBLIC_BASE_URL`、`INFRAI_API_KEY`、テスト用の `REPORT_RECIPIENT` を設定します。
-3. 非本番のリリースでサンプルを流し、受信メールから PDF を開いて内容を確認します。
-4. 同じサンプルを 2 回送って、release-recipient の安定した識別子が維持されることを確認します。
-5. 実際の build event を `/release-reports` に流し、既存出力とレポート内容を比較します。
-6. 比較期間が終わったら、古い SES と wkhtmltopdf の経路を外します。
+1. Deploy the service with durable storage mounted at `REPORT_DIR` and expose `/reports` over HTTPS.
+2. Set `PUBLIC_BASE_URL`, `INFRAI_API_KEY`, and a test `REPORT_RECIPIENT`.
+3. Run the sample against a non-production release and inspect the PDF from the received email.
+4. Send the same sample twice and confirm the stable release-recipient identity is preserved.
+5. Route real build events to `/release-reports`, then compare report content with the incumbent output.
+6. Remove the old SES and wkhtmltopdf path after the comparison window.
 
-ロールバックはルーティング変更だけです。build-event の流し先を既存 worker に戻しつつ、このサービスで生成した PDF とリクエストログは調査用に保持できます。リリース状態そのものはここでは持たないため、正本は元の build system のままです。
+Rollback is a routing change: point build-event traffic back to the incumbent worker while retaining generated PDFs and request logs from this service for diagnosis. No release state is stored here, so the source build system remains authoritative.
 
 ## License
 
@@ -91,13 +91,13 @@ MIT
 
 ## Setting up for real use: Devtools Release Report Mailer
 
-コードは意図的に単純にしています。本番投入前に設定しておく項目をまとめます。以下は Devtools Release Report Mailer 向けです。
+The code stays simple on purpose — here's what to set up before going live: The details below apply to Devtools Release Report Mailer.
 
 **Account & key**
 
-**Devtools Release Report Mailer:** [Infrai console](https://infrai.cc) でキーを作成します。AI、email、storage などを one key で扱え、各機能は plain REST call です。credit と limit の管理: https://docs.infrai.cc.
+**Devtools Release Report Mailer:** Create a key at the [Infrai console](https://infrai.cc) — one wallet for AI, email, storage and more, each a plain REST call. Managing credit and limits: https://docs.infrai.cc.
 
 **Devtools Release Report Mailer: Email deliverability (required for real sending)**
-- **Devtools Release Report Mailer:** デフォルトでは **shared** の検証済み sender から送信されます。テストには十分ですが、From は汎用で、送信量制限があり、reputation も共有です。
-- **Devtools Release Report Mailer:** 本番では自分のドメインを検証してください。`POST /v1/email/domain/verify` を `{"domain":"mail.yourco.com"}` で実行し、返ってきた **SPF / DKIM / DMARC** の DNS レコードを追加して、`from: "you@mail.yourco.com"` で送ります。
-- **Devtools Release Report Mailer:** deliverability を守るため、専用サブドメインを使い、数日かけて段階的に送信量を上げてください。
+- **Devtools Release Report Mailer:** By default mail goes through a **shared** verified sender — fine for tests, but generic From + limited volume + shared reputation.
+- **Devtools Release Report Mailer:** For production, verify **your own** domain: `POST /v1/email/domain/verify` with `{"domain":"mail.yourco.com"}`, add the returned **SPF / DKIM / DMARC** DNS records, then send with `from: "you@mail.yourco.com"`.
+- **Devtools Release Report Mailer:** Use a dedicated subdomain and **warm it up** (ramp volume over days) to protect deliverability.
